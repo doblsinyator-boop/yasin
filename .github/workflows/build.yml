@@ -1,0 +1,35 @@
+name: build-dex
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install Android SDK packages
+        run: |
+          echo "y" | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Compile to classes.dex
+        run: |
+          mkdir -p out
+          javac -encoding UTF-8 --release 8 -cp $ANDROID_HOME/platforms/android-34/android.jar -d out Main.java KeepAlive.java
+          $ANDROID_HOME/build-tools/34.0.0/d8 --min-api 24 --lib $ANDROID_HOME/platforms/android-34/android.jar --output . $(find out -name "*.class")
+          ls -la classes.dex
+
+      - name: Upload classes.dex
+        uses: actions/upload-artifact@v4
+        with:
+          name: classes-dex
+          path: classes.dex
