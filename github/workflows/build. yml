@@ -1,0 +1,11 @@
+ترجمة الغلاف المتقدم إلى classes.dex (على حاسوب أو Termux)
+================================================================
+المتطلبات: JDK 8+ ، و android.jar (من Android SDK platforms/android-34) ، وأداة d8 (من build-tools).
+
+mkdir -p out
+javac -encoding UTF-8 -source 8 -target 8 -cp /path/to/android-34/android.jar -d out Main.java KeepAlive.java
+d8 --min-api 24 --lib /path/to/android-34/android.jar --output . $(find out -name "*.class")
+
+سينتج ملف classes.dex في المجلد الحالي.
+ثم في APK Studio: تبويب «المفتاح» ← الغلاف المتقدم ← اختيار classes.dex.
+ملاحظة: يجب ترجمة الملفين معًا (Main + KeepAlive) في classes.dex واحد.
