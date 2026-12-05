@@ -1,22 +1,32 @@
 package com.apkstudio.shell;
 
 import android.app.Activity;
+import android.app.DownloadManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.util.Base64;
 import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
+import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Toast;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
 
 public class Main extends Activity {
     static final int REQ_FILE = 11, REQ_NOTIF = 12;
@@ -27,6 +37,10 @@ public class Main extends Activity {
     ValueCallback<Uri[]> picker;
     boolean keep = false;
     int nid = 100;
+    OutputStream saveOut;
+    String saveName;
+    Uri saveUri;
+    File saveFile;
 
     @Override
     @SuppressWarnings("deprecation")
@@ -71,6 +85,8 @@ public class Main extends Activity {
                 return true;
             }
         });
+
+        web.setDownloadListener((url, ua, cd, mime, len) -> handleDownload(url, ua, cd, mime));
 
         createChannel();
         web.loadUrl("file:///android_asset/www/index.html");
@@ -142,6 +158,108 @@ public class Main extends Activity {
         nm.notify(nid++, nb.build());
     }
 
+
+    // ---- downloads (blob: files are streamed out of the page in chunks and saved to Downloads)
+    static String q(String s) {
+        return "'" + s.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "").replace("\r", "") + "'";
+    }
+
+    void toast(final String msg) {
+        runOnUiThread(() -> Toast.makeText(Main.this, msg, Toast.LENGTH_LONG).show());
+    }
+
+    void handleDownload(String url, String ua, String cd, String mime) {
+        if (mime == null || mime.length() == 0) mime = "application/octet-stream";
+        String name = URLUtil.guessFileName(url, cd, mime);
+        if (url.startsWith("blob:")) {
+            final String js = "(function(){var N=" + q(name) + ",M=" + q(mime) + ";"
+                + "var x=new XMLHttpRequest();x.open('GET'," + q(url) + ");x.responseType='blob';"
+                + "x.onload=function(){var b=x.response,C=524288,o=0;"
+                + "try{ApkShell.saveBegin(N,M);"
+                + "(function next(){if(o>=b.size){ApkShell.saveEnd(true);return}"
+                + "var r=new FileReader();"
+                + "r.onload=function(){ApkShell.saveChunk(String(r.result).split(',')[1]);o+=C;next()};"
+                + "r.onerror=function(){ApkShell.saveEnd(false)};"
+                + "r.readAsDataURL(b.slice(o,o+C))})()"
+                + "}catch(e){try{ApkShell.saveEnd(false)}catch(_){}}};"
+                + "x.onerror=function(){try{ApkShell.saveEnd(false)}catch(_){}};x.send()})()";
+            web.post(() -> web.evaluateJavascript(js, null));
+        } else if (url.startsWith("http:") || url.startsWith("https:")) {
+            try {
+                DownloadManager.Request r = new DownloadManager.Request(Uri.parse(url));
+                r.setMimeType(mime);
+                if (ua != null) r.addRequestHeader("User-Agent", ua);
+                r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+                ((DownloadManager) getSystemService(DOWNLOAD_SERVICE)).enqueue(r);
+                toast("بدأ التنزيل: " + name);
+            } catch (Exception e) {
+                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Exception ignored) { }
+            }
+        }
+    }
+
+    synchronized void saveBegin(String name, String mime) {
+        saveAbort();
+        try {
+            saveName = name;
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+                v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+                v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                saveUri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                saveOut = getContentResolver().openOutputStream(saveUri);
+            } else {
+                File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                dir.mkdirs();
+                saveFile = new File(dir, name);
+                saveOut = new FileOutputStream(saveFile);
+            }
+        } catch (Exception e) {
+            saveAbort();
+            toast("تعذّر حفظ الملف");
+        }
+    }
+
+    synchronized void saveChunk(String b64) {
+        if (saveOut == null) return;
+        try {
+            saveOut.write(Base64.decode(b64, Base64.DEFAULT));
+        } catch (Exception e) {
+            saveAbort();
+            toast("تعذّر حفظ الملف");
+        }
+    }
+
+    synchronized void saveEnd(boolean ok) {
+        if (saveOut == null) return;
+        try {
+            saveOut.close();
+            saveOut = null;
+            if (ok) {
+                toast("تم الحفظ في التنزيلات: " + saveName);
+                saveUri = null;
+                saveFile = null;
+            } else {
+                saveAbort();
+                toast("تعذّر حفظ الملف");
+            }
+        } catch (Exception e) {
+            saveAbort();
+            toast("تعذّر حفظ الملف");
+        }
+    }
+
+    synchronized void saveAbort() {
+        try { if (saveOut != null) saveOut.close(); } catch (Exception ignored) { }
+        saveOut = null;
+        try { if (saveUri != null) getContentResolver().delete(saveUri, null, null); } catch (Exception ignored) { }
+        try { if (saveFile != null) saveFile.delete(); } catch (Exception ignored) { }
+        saveUri = null;
+        saveFile = null;
+    }
+
     // ---- bridge exposed to the page as window.ApkShell
     class Bridge {
         @JavascriptInterface
@@ -175,6 +293,15 @@ public class Main extends Activity {
         }
 
         @JavascriptInterface
+        public void saveBegin(String name, String mime) { Main.this.saveBegin(name, mime); }
+
+        @JavascriptInterface
+        public void saveChunk(String b64) { Main.this.saveChunk(b64); }
+
+        @JavascriptInterface
+        public void saveEnd(boolean ok) { Main.this.saveEnd(ok); }
+
+        @JavascriptInterface
         public boolean isKeepAlive() { return keep; }
 
         @JavascriptInterface
@@ -190,4 +317,4 @@ public class Main extends Activity {
             });
         }
     }
-}
+            }
